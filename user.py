@@ -3,6 +3,8 @@ from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
 from pinecone import Pinecone
 import google.generativeai as genai
+from collections import Counter
+
 
 load_dotenv()
 
@@ -11,7 +13,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 INDEX_NAME = "insurance-index"
 EMBEDDING_MODEL = "all-mpnet-base-v2"
-TOP_K = 8
+TOP_K = 12
 MAX_CONTEXT_CHARS = 8000
 
 embed_model = SentenceTransformer(EMBEDDING_MODEL)
@@ -20,34 +22,49 @@ genai.configure(api_key=GEMINI_API_KEY)
 model = genai.GenerativeModel("gemini-2.5-flash")
 
 def embed_query(query: str):
-    enhanced_query = f"This question is about insurance policy conditions: {query}"
+    enhanced_query = f"""
+This is a question about an insurance policy clause.
+
+User question:
+{query}
+
+Relevant insurance terms:
+discount percentage
+rebate allowed
+allowed percent
+sprinkler installation rules
+committee rules
+rate of discount
+percentage allowed
+"""
     return embed_model.encode(enhanced_query, convert_to_numpy=True).tolist()
 
-def retrieve_contexts(index, query: str):
+
+def retrieve_contexts(index, query: str, policy_key: str):
     query_vector = embed_query(query)
 
     results = index.query(
         vector=query_vector,
         top_k=TOP_K,
-        include_metadata=True
+        include_metadata=True,
+        filter={"policy_key": {"$eq": policy_key.lower()}}
     )
 
     contexts = []
 
-    print("\n--- DEBUG SCORES ---")
+    print("\n--- RETRIEVAL DEBUG ---")
 
     for match in results.get("matches", []):
         score = match.get("score", 0)
         print("Score:", score)
 
         metadata = match.get("metadata", {})
-
         if metadata.get("content"):
             contexts.append(metadata["content"])
-    print("--------------------\n")
 
-    return contexts[:3]
+    print("------------------------\n")
 
+    return contexts[:4]
 
 def generate_answer(query: str, contexts: list):
     context_text = "\n\n".join(contexts)
@@ -58,12 +75,7 @@ def generate_answer(query: str, contexts: list):
     prompt = f"""
 You are an insurance policy assistant.
 
-Answer using only the provided context.
-
-If the answer is expressed differently in the document,
-rephrase it clearly but do not invent information.
-
-If the question asks WHO, list the persons mentioned in the relevant clause.
+Answer using ONLY the provided context.
 
 If not found at all, say exactly:
 "I could not find the answer in the document."
@@ -87,8 +99,11 @@ Question:
 
 
 def chat(index):
-    print("\nInsurance RAG Chatbot")
-    print("Type 'exit' to quit.\n")
+    print("\nInsurance Multi-Document RAG Chatbot")
+
+    policy = input("Enter policy name exactly as file (without extension): ").strip().lower()
+
+    print("\nType 'exit' to quit.\n")
 
     while True:
         query = input("You: ")
@@ -96,11 +111,10 @@ def chat(index):
         if query.lower() == "exit":
             break
 
-        contexts = retrieve_contexts(index, query)
-        
+        contexts = retrieve_contexts(index, query, policy)
 
         if not contexts:
-            print("Bot: No relevant information found.\n")
+            print("Bot: No relevant information found in this policy.\n")
             continue
 
         answer = generate_answer(query, contexts)

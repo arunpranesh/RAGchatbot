@@ -16,17 +16,17 @@ DIMENSION = 768
 BATCH_SIZE = 100
 
 
-def chunk_documents(parsed_pages):
+def chunk_documents(parsed_docs):
     splitter = RecursiveCharacterTextSplitter(
-    chunk_size=1000,
-    chunk_overlap=250,
-    separators=["\n\n", "\n", ".", " "]
-)
+        chunk_size=1200,
+        chunk_overlap=300,
+        separators=["\n\n", "\n", ". ", " "]
+    )
 
     indexed_at = datetime.utcnow().isoformat()
     documents = []
 
-    for item in parsed_pages:
+    for item in parsed_docs:
         chunks = splitter.split_text(item["text"])
 
         for i, chunk in enumerate(chunks):
@@ -34,8 +34,8 @@ def chunk_documents(parsed_pages):
                 Document(
                     page_content=chunk,
                     metadata={
-                        "document_id": item["source"],
-                        "page": item["page"],
+                        "document_id": item["document_id"],
+                        "policy_key": item["policy_key"],
                         "chunk_id": i,
                         "indexed_at": indexed_at
                     }
@@ -71,6 +71,11 @@ def init_pinecone():
 def embed_and_upload(index, documents):
     model = SentenceTransformer(EMBEDDING_MODEL)
 
+    stats = index.describe_index_stats()
+    if stats["total_vector_count"] > 0:
+        print("Index already contains data. Skipping upload.")
+        return
+
     texts = [doc.page_content for doc in documents]
     metadatas = [doc.metadata for doc in documents]
 
@@ -80,11 +85,14 @@ def embed_and_upload(index, documents):
         show_progress_bar=True,
         convert_to_numpy=True
     )
+
     pinecone_vectors = []
 
-    for vector, meta, chunk_text in zip(vectors, metadatas, texts):
+    for i, (vector, meta, chunk_text) in enumerate(zip(vectors, metadatas, texts)):
+        vector_id = f"{meta['document_id']}-{meta['chunk_id']}"
+
         pinecone_vectors.append({
-            "id": f"{meta['document_id']}-{meta['page']}-{meta['chunk_id']}",
+            "id": vector_id,
             "values": vector.tolist(),
             "metadata": {
                 **meta,
